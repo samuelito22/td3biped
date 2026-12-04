@@ -25,6 +25,14 @@ render = True  # render out the environment on-screen?
 max_steps = 2000
 video_every = 100
 envName = "BipedalWalker-v3"
+hardcore = True  # stumps, pits and stairs (BipedalWalkerHardcore)
+fallPenalty = -5.0  # replaces the env's -100 on falling (TD3-FORK, Wei & Ying 2020)
+rewardScale = 5.0  # scales every other step reward
+
+
+def shapeReward(reward):
+    # ponytail: shaping is applied only to what the agent learns from; eval/CSV keep the true reward
+    return fallPenalty if reward <= -100 else rewardScale * reward
 
 
 class Network(nn.Module):
@@ -293,8 +301,8 @@ for trial in range(64):
         file.write("")
     # record video
     renderMode = "human" if render else None
-    temp_env = gym.make(envName, render_mode="rgb_array")
-    temp_env.name = envName + "_" + str(trial)
+    temp_env = gym.make(envName, hardcore=hardcore, render_mode="rgb_array")
+    temp_env.name = envName + ("-hardcore" if hardcore else "") + "_" + str(trial)
     csvName = temp_env.name + "-data.csv"
     temp_env._max_episode_steps = max_steps
     env = gym.wrappers.RecordVideo(
@@ -326,7 +334,7 @@ for trial in range(64):
         # take a step in the environment and collect information
         nextState, reward, terminated, truncated, info = env.step(action)
         # store data in buffer
-        agent.buffer.store(state, action, reward, nextState, terminated)
+        agent.buffer.store(state, action, shapeReward(reward), nextState, terminated)
 
         if terminated or truncated:
             elapsed_time = time() - start_time

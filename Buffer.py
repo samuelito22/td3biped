@@ -3,58 +3,39 @@ import torch as T
 
 
 class Buffer:
-    def __init__(
-        self,
-        observationDim: int,
-        actionDim: int,
-        device: T.device,
-        size: int = 1_000_000,
-    ):
-        self.device = device
-        # use a fixed-size buffer to prevent constant list instantiations
-        self.states = T.zeros((size, observationDim), device=self.device)
-        self.actions = T.zeros((size, actionDim), device=self.device)
-        self.rewards = T.zeros(size, device=self.device)
-        self.nextStates = T.zeros((size, observationDim), device=self.device)
-        self.doneFlags = T.zeros(size, device=self.device)
-        # use a pointer to keep track of where in the buffer we are
-        self.pointer = 0
-        # use current size to ensure we don't train on any non-existent data points
-        self.currentSize = 0
-        self.size = size
+    """Fixed-size circular replay buffer kept in NumPy (cheap per-step writes on CPU)."""
 
-    def store(
-        self,
-        state: np.ndarray,
-        action: np.ndarray,
-        reward: float,
-        nextState: np.ndarray,
-        doneFlag: bool,
-    ):
-        # store all the data for this transition
-        ptr = self.pointer
-        tensorState = T.tensor(state, device=self.device)
-        tensorAction = T.tensor(action, device=self.device)
-        tensorNextState = T.tensor(nextState, device=self.device)
-        self.states[ptr, :] = tensorState
-        self.actions[ptr, :] = tensorAction
-        self.rewards[ptr] = reward
-        self.nextStates[ptr, :] = tensorNextState
-        self.doneFlags[ptr] = float(doneFlag)
-        # update the pointer and current size
-        self.pointer = (self.pointer + 1) % self.size
+    def __init__(self, observationDim: int, actionDim: int, size: int = 1_000_000):
+        self.states = np.zeros((size, observationDim), np.float32)
+        self.actions = np.zeros((size, actionDim), np.float32)
+        self.rewards = np.zeros((size, 1), np.float32)
+        self.nextStates = np.zeros((size, observationDim), np.float32)
+        # 1.0 only for true terminal states (falls), never for time-limit truncation
+        self.terminals = np.zeros((size, 1), np.float32)
+        self.size, self.pointer, self.currentSize = size, 0, 0
+
+    def store(self, state, action, reward, nextState, terminal):
+        i = self.pointer
+        self.states[i], self.actions[i], self.rewards[i] = state, action, reward
+        self.nextStates[i], self.terminals[i] = nextState, terminal
+        self.pointer = (i + 1) % self.size
         self.currentSize = min(self.currentSize + 1, self.size)
 
-    def getMiniBatch(self, size: int) -> dict[str, T.Tensor]:
-        # ensure size is not bigger than the current size of the buffer
-        size = min(size, self.currentSize)
-        # generate random indices
-        indices = T.randint(0, self.currentSize, (size,), device=self.device)
-        # return the mini-batch of transitions
-        return {
-            "states": self.states[indices, :],
-            "actions": self.actions[indices, :],
-            "rewards": self.rewards[indices],
-            "nextStates": self.nextStates[indices, :],
-            "doneFlags": self.doneFlags[indices],
-        }
+    def sample(self, batchSize: int, device: T.device):
+        idx = np.random.randint(0, self.currentSize, batchSize)
+        return tuple(
+            T.as_tensor(x[idx], device=device)
+            for x in (self.states, self.actions, self.rewards, self.nextStates, self.terminals)
+        )
+
+    def save(self, path: str):
+        n = self.currentSize
+        np.savez(path, states=self.states[:n], actions=self.actions[:n], rewards=self.rewards[:n],
+                 nextStates=self.nextStates[:n], terminals=self.terminals[:n], pointer=self.pointer)
+
+    def load(self, path: str):
+        data = np.load(path)
+        n = len(data["states"])
+        for key in ("states", "actions", "rewards", "nextStates", "terminals"):
+            getattr(self, key)[:n] = data[key]
+        self.currentSize, self.pointer = n, int(data["pointer"])
